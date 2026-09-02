@@ -117,7 +117,14 @@ def render_qr(data: str, cfg: PaperConfig, orientation: str | None = None,
 
 
 def render_image(src: str | bytes | Image.Image, cfg: PaperConfig,
-                 orientation: str | None = None, fit: str = "contain") -> Image.Image:
+                 orientation: str | None = None, fit: str = "contain",
+                 mode: str = "threshold", threshold: int = 128) -> Image.Image:
+    """Render an image to a label bitmap.
+
+    mode: "threshold" (default) -> hard black/white at `threshold`, best for
+          logos/line art; "dither" -> Floyd-Steinberg, best for photos.
+    Transparent PNGs are flattened onto white first.
+    """
     orientation = orientation or cfg.orientation
     cw, ch = _canvas_dims(cfg, orientation)
 
@@ -127,6 +134,14 @@ def render_image(src: str | bytes | Image.Image, cfg: PaperConfig,
         img = Image.open(io.BytesIO(src))
     else:
         img = Image.open(pathlib.Path(src).expanduser())
+
+    # Flatten any alpha/palette transparency onto a white background.
+    if img.mode in ("RGBA", "LA", "PA") or (
+        img.mode == "P" and "transparency" in img.info
+    ):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        img = Image.alpha_composite(bg, rgba)
     img = img.convert("L")
 
     canvas = Image.new("L", (cw, ch), 255)
@@ -139,4 +154,9 @@ def render_image(src: str | bytes | Image.Image, cfg: PaperConfig,
         nw, nh = max(1, int(iw * ratio)), max(1, int(ih * ratio))
         img = img.resize((nw, nh))
         canvas.paste(img, ((cw - nw) // 2, (ch - nh) // 2))
-    return _orient(canvas, orientation)
+
+    if mode == "dither":
+        canvas = canvas.convert("1")           # Floyd-Steinberg
+    else:  # threshold
+        canvas = canvas.point(lambda p: 0 if p < threshold else 255, mode="L")
+    return _orient(canvas.convert("L"), orientation)

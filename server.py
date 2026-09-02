@@ -176,10 +176,12 @@ def niimbot_preview_qr(data: str, orientation: str | None = None,
 
 @mcp.tool()
 def niimbot_preview_image(image_path: str, orientation: str | None = None,
-                          fit: str = "contain") -> dict:
-    """Render an image file to a label-sized PNG WITHOUT printing."""
+                          fit: str = "contain", mode: str = "threshold",
+                          threshold: int = 128) -> dict:
+    """Render an image file to a label-sized PNG WITHOUT printing.
+    mode: "threshold" (logos/line art) or "dither" (photos)."""
     cfg = cfgmod.load()
-    img = render.render_image(image_path, cfg, orientation, fit=fit)
+    img = render.render_image(image_path, cfg, orientation, fit=fit, mode=mode, threshold=threshold)
     path = _out_path("image")
     img.save(path)
     return {"png": str(path), "size_px": img.size}
@@ -217,11 +219,14 @@ async def niimbot_print_qr(data: str, orientation: str | None = None,
 
 @mcp.tool()
 async def niimbot_print_image(image_path: str, orientation: str | None = None,
-                              fit: str = "contain", copies: int = 1,
+                              fit: str = "contain", mode: str = "threshold",
+                              threshold: int = 128, copies: int = 1,
                               address: str | None = None) -> dict:
-    """Render an image file and print it."""
+    """Render an image file and print it.
+    mode: "threshold" (logos/line art) or "dither" (photos)."""
     cfg = cfgmod.load()
-    img = render.render_image(image_path, cfg, orientation, fit=fit)
+    img = render.render_image(image_path, cfg, orientation, fit=fit,
+                              mode=mode, threshold=threshold)
     return await _do_print(img, address, copies)
 
 

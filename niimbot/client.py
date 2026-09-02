@@ -163,28 +163,41 @@ class NiimbotPrinter:
         return {"page": page, "progress1": p1, "progress2": p2}
 
     @staticmethod
-    def _count_bits(row: bytes, head_px: int) -> bytes:
-        """Black-pixel-count section: total black pixels split across 3 thirds
-        of the print head, each as one byte (niimbluelib 'split' mode)."""
-        third = head_px // 3
+    def _count_pixels(row: bytes, head_px: int) -> bytes:
+        """3-byte black-pixel-count section, ported from niimbluelib but with
+        MSB-first bit test to match our MSB-first row packing.
+
+        chunk_size = head_px/8/3 bytes; 'split' mode gives one count byte per
+        chunk when the row fits in 3 chunks (it does at 384px: 3*16B = 48B).
+        """
+        chunk = head_px // 8 // 3
         parts = [0, 0, 0]
-        for x in range(head_px):
-            byte = row[x // 8] if x // 8 < len(row) else 0
-            if byte & (0x80 >> (x % 8)):
-                parts[min(x // third, 2)] += 1
-        return bytes(b & 0xFF for b in parts)
+        total = 0
+        split = len(row) <= chunk * 3
+        for byte_n, value in enumerate(row):
+            chunk_idx = byte_n // chunk if chunk else 0
+            for bit_n in range(8):
+                if value & (0x80 >> bit_n):        # MSB-first (matches row data)
+                    total += 1
+                    if split and chunk_idx <= 2:
+                        parts[chunk_idx] = min(parts[chunk_idx] + 1, 255)
+        if split:
+            return bytes(parts)
+        return bytes((0, (total >> 8) & 0xFF, total & 0xFF))
 
     def _encode_image(self, image: Image.Image, head_px: int):
         """Yield one bitmap-row packet per scan line.
-        Layout: pos(2) | count_parts(3) | repeats(1) | row_data."""
+        Layout: pos(2) | pixel_counts(3) | repeats(1) | row_data.
+        Row bytes are MSB-first (proven correct by the hello-world print)."""
         img = ImageOps.invert(image.convert("L")).convert("1")
-        nbytes = math.ceil(img.width / 8)
+        w = img.width
+        nbytes = math.ceil(w / 8)
         for y in range(img.height):
             bits = "".join(
-                "0" if img.getpixel((x, y)) == 0 else "1" for x in range(img.width)
+                "0" if img.getpixel((x, y)) == 0 else "1" for x in range(w)
             )
-            row = int(bits, 2).to_bytes(nbytes, "big")
-            counts = self._count_bits(row, img.width)
+            row = int(bits, 2).to_bytes(nbytes, "big")   # MSB-first
+            counts = self._count_pixels(row, head_px)
             header = struct.pack(">H", y) + counts + struct.pack(">B", 1)
             yield NiimbotPacket(RequestCode.IMAGE_ROW, header + row)
 
