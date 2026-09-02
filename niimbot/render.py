@@ -59,6 +59,88 @@ def _canvas_dims(cfg: PaperConfig, orientation: str) -> tuple[int, int]:
     return cfg.width_px, cfg.height_px
 
 
+# Legibility floors (px). Below these, thermal output is unreliable.
+MIN_FONT_PX = 14          # smaller than this rarely reads on a 203dpi thermal head
+MIN_QR_MODULE_PX = 3      # each QR module needs >=3px to scan reliably
+MIN_IMAGE_LONG_PX = 48    # an image scaled below this is too small to be useful
+
+
+def check_fit(kind: str, cfg: PaperConfig, *, text: str | None = None,
+              data: str | None = None, caption: str | None = None,
+              image_path: str | None = None, orientation: str | None = None,
+              font_size: int | None = None) -> dict:
+    """Report whether content will print legibly at the current label size.
+
+    Returns {"fits": bool, "warnings": [...], "details": {...}}. Never prints or
+    raises for oversize content — it advises so the agent can shrink the content,
+    change orientation, or pick a bigger label before committing to paper.
+    """
+    orientation = orientation or cfg.orientation
+    cw, ch = _canvas_dims(cfg, orientation)
+    warnings: list[str] = []
+    details: dict = {"canvas_px": [cw, ch], "orientation": orientation}
+
+    if kind == "text":
+        assert text is not None
+        probe = Image.new("L", (cw, ch), 255)
+        draw = ImageDraw.Draw(probe)
+        # replicate render_text's auto-fit shrink loop, but track the floor
+        size = font_size or max(12, int(ch * 0.55))
+        fitted = None
+        while size >= 8:
+            font = _load_font(size)
+            b = draw.multiline_textbbox((0, 0), text, font=font, align="center")
+            tw, th = b[2] - b[0], b[3] - b[1]
+            if tw <= cw * 0.95 and th <= ch * 0.95:
+                fitted = size
+                break
+            size -= 2
+        details["fitted_font_px"] = fitted
+        details["lines"] = text.count("\n") + 1
+        if fitted is None:
+            warnings.append(
+                f"Text does not fit at any size down to 8px on a {cw}x{ch}px label. "
+                "Shorten it, split across lines, or use a bigger label.")
+        elif fitted < MIN_FONT_PX:
+            warnings.append(
+                f"Text fits only at {fitted}px (< {MIN_FONT_PX}px legibility floor) — "
+                "likely hard to read. Shorten it or use a bigger/rotated label.")
+
+    elif kind == "qr":
+        assert data is not None
+        qr = qrcode.QRCode(border=1, error_correction=qrcode.constants.ERROR_CORRECT_M)
+        qr.add_data(data)
+        qr.make(fit=True)
+        modules = qr.modules_count + 2  # + border
+        cap_reserve = int(ch * 0.11) + 4 if caption else 0
+        box = int(min(cw, ch - cap_reserve) * 0.9)
+        module_px = box / modules if modules else 0
+        details.update(qr_version=qr.version, modules=modules,
+                       qr_box_px=box, module_px=round(module_px, 2),
+                       payload_len=len(data))
+        if module_px < MIN_QR_MODULE_PX:
+            warnings.append(
+                f"QR would render at {module_px:.1f}px/module (< {MIN_QR_MODULE_PX}px) — "
+                f"{modules} modules for {len(data)} chars won't scan at this size. "
+                "Shorten the payload, drop the caption, or use a bigger label.")
+
+    elif kind == "image":
+        assert image_path is not None
+        with Image.open(pathlib.Path(image_path).expanduser()) as im:
+            iw, ih = im.size
+        ratio = min(cw / iw, ch / ih)
+        nw, nh = int(iw * ratio), int(ih * ratio)
+        details.update(source_px=[iw, ih], scaled_px=[nw, nh])
+        if max(nw, nh) < MIN_IMAGE_LONG_PX:
+            warnings.append(
+                f"Image scales to {nw}x{nh}px (long side < {MIN_IMAGE_LONG_PX}px) — "
+                "too small to be useful. Use a bigger label or crop the source.")
+    else:
+        raise ValueError(f"unknown kind: {kind!r}")
+
+    return {"fits": not warnings, "warnings": warnings, "details": details}
+
+
 def render_text(text: str, cfg: PaperConfig, orientation: str | None = None,
                 font_size: int | None = None, align: str = "center") -> Image.Image:
     orientation = orientation or cfg.orientation

@@ -151,6 +151,23 @@ async def niimbot_status(address: str | None = None) -> dict:
         return await p.status_summary()
 
 
+# ---- fit check (no printing) -----------------------------------------------
+@mcp.tool()
+def niimbot_check_fit(kind: str, text: str | None = None, data: str | None = None,
+                      caption: str | None = None, image_path: str | None = None,
+                      orientation: str | None = None,
+                      font_size: int | None = None) -> dict:
+    """Check whether content will print LEGIBLY at the current label size,
+    WITHOUT printing. kind = "text" | "qr" | "image".
+    Returns {fits, warnings[], details{}}. Call this before printing when you
+    are unsure the content fits — warnings explain how to fix an overflow
+    (shorten text, shrink QR payload, drop caption, rotate, or bigger label)."""
+    cfg = cfgmod.load()
+    return render.check_fit(kind, cfg, text=text, data=data, caption=caption,
+                            image_path=image_path, orientation=orientation,
+                            font_size=font_size)
+
+
 # ---- previews (no printing) ------------------------------------------------
 @mcp.tool()
 def niimbot_preview_text(text: str, orientation: str | None = None,
@@ -200,34 +217,53 @@ async def _do_print(img, address, copies):
 @mcp.tool()
 async def niimbot_print_text(text: str, orientation: str | None = None,
                              font_size: int | None = None, copies: int = 1,
-                             address: str | None = None) -> dict:
-    """Render text and print it."""
+                             force: bool = False, address: str | None = None) -> dict:
+    """Render text and print it. Refuses illegible content unless force=True."""
     cfg = cfgmod.load()
+    fit = render.check_fit("text", cfg, text=text, orientation=orientation,
+                           font_size=font_size)
+    if not fit["fits"] and not force:
+        return {"printed": False, "refused_fit": fit,
+                "hint": "Fix the warnings or re-call with force=True to print anyway."}
     img = render.render_text(text, cfg, orientation, font_size)
-    return await _do_print(img, address, copies)
+    out = await _do_print(img, address, copies)
+    out["fit"] = fit
+    return out
 
 
 @mcp.tool()
 async def niimbot_print_qr(data: str, orientation: str | None = None,
                            caption: str | None = None, copies: int = 1,
-                           address: str | None = None) -> dict:
-    """Render a QR code and print it."""
+                           force: bool = False, address: str | None = None) -> dict:
+    """Render a QR code and print it. Refuses unscannable content unless force=True."""
     cfg = cfgmod.load()
+    fit = render.check_fit("qr", cfg, data=data, caption=caption, orientation=orientation)
+    if not fit["fits"] and not force:
+        return {"printed": False, "refused_fit": fit,
+                "hint": "Fix the warnings or re-call with force=True to print anyway."}
     img = render.render_qr(data, cfg, orientation, caption=caption)
-    return await _do_print(img, address, copies)
+    out = await _do_print(img, address, copies)
+    out["fit"] = fit
+    return out
 
 
 @mcp.tool()
 async def niimbot_print_image(image_path: str, orientation: str | None = None,
                               fit: str = "contain", mode: str = "threshold",
                               threshold: int = 128, copies: int = 1,
-                              address: str | None = None) -> dict:
-    """Render an image file and print it.
+                              force: bool = False, address: str | None = None) -> dict:
+    """Render an image file and print it. Refuses too-small output unless force=True.
     mode: "threshold" (logos/line art) or "dither" (photos)."""
     cfg = cfgmod.load()
+    fitres = render.check_fit("image", cfg, image_path=image_path, orientation=orientation)
+    if not fitres["fits"] and not force:
+        return {"printed": False, "refused_fit": fitres,
+                "hint": "Fix the warnings or re-call with force=True to print anyway."}
     img = render.render_image(image_path, cfg, orientation, fit=fit,
                               mode=mode, threshold=threshold)
-    return await _do_print(img, address, copies)
+    out = await _do_print(img, address, copies)
+    out["fit"] = fitres
+    return out
 
 
 if __name__ == "__main__":
