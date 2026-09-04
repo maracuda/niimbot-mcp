@@ -32,6 +32,25 @@ count) → `START_PAGE 0x03` → `SET_DIMENSION 0x13` (6-byte: rows, cols, copie
 > The bare 1-byte `START_PRINT` and the 4-byte `SET_DIMENSION` produce blank
 > output or many copies on the B1 — use the forms above.
 
+### ⚠️ BLE flow control (the big one)
+
+Stream every packet with **write-WITH-response** (`write_gatt_char(..., response=True)`).
+With `response=False`, the BLE stack silently drops packets under backpressure:
+
+- ~half the rows dropped → the page **clips mid-way** (~120px on a 240px label),
+  which looks exactly like a wrong label-size / geometry bug (it is not).
+- all rows dropped → **nothing feeds**, which looks like a transient BLE drop or
+  a dead link (it is not).
+
+If a print clips or fails to feed, check this FIRST — before geometry, label
+size, or connection theories. Also: **do not send `ALLOW_PRINT_CLEAR` (0x20)** —
+the B1 does not support it and it silently breaks every subsequent print.
+
+### Safe margin
+
+Content is inset by a configurable `safe_margin_mm` (default 3mm) on all sides so
+text/QR captions don't print off the label edge. `check_fit` accounts for it.
+
 ## Install
 
 ```bash

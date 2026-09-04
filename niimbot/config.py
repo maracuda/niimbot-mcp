@@ -32,10 +32,15 @@ class PaperConfig:
     density: int = 3               # 1..5
     label_type: int = 1            # 1 = gap/with-gaps label
     orientation: str = "horizontal"  # "horizontal" | "vertical"
+    safe_margin_mm: float = 3.0    # keep content this far from every edge
 
     # --- derived px geometry -------------------------------------------
     def mm_to_px(self, mm: float) -> int:
         return round(mm / 25.4 * DPI)
+
+    @property
+    def margin_px(self) -> int:
+        return self.mm_to_px(self.safe_margin_mm)
 
     @property
     def width_px(self) -> int:

@@ -44,10 +44,36 @@ class NiimbotPrinter:
     async def __aexit__(self, *exc):
         await self.disconnect()
 
-    async def connect(self):
-        self._client = BleakClient(self.address, timeout=20.0)
-        await self._client.connect()
-        await self._client.start_notify(NOTIFY_UUID, self._on_notify)
+    async def connect(self, attempts: int = 3):
+        """Connect with retry + a liveness check. The B1 occasionally accepts a
+        BLE connection but the link is dead (writes are silently dropped, nothing
+        prints). We verify with a heartbeat and retry so a transient drop doesn't
+        look like a successful no-op print."""
+        last_err = None
+        for i in range(attempts):
+            try:
+                self._client = BleakClient(self.address, timeout=20.0)
+                await self._client.connect()
+                await self._client.start_notify(NOTIFY_UUID, self._on_notify)
+                # liveness: the printer must answer a heartbeat, else the link
+                # is a zombie — tear down and retry.
+                hb = await self.heartbeat()
+                if hb is not None:
+                    return
+                last_err = RuntimeError("connected but no heartbeat response")
+            except Exception as e:
+                last_err = e
+            # failed — clean up before retrying
+            try:
+                if self._client:
+                    await self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None
+            if i < attempts - 1:
+                await asyncio.sleep(1.0 * (i + 1))  # linear backoff
+        raise RuntimeError(f"failed to connect to {self.address} after "
+                           f"{attempts} attempts: {last_err}")
 
     async def disconnect(self):
         if self._client and self._client.is_connected:
@@ -77,7 +103,10 @@ class NiimbotPrinter:
             del self._buf[:total]
 
     async def _send(self, pkt: NiimbotPacket):
-        await self._client.write_gatt_char(WRITE_UUID, pkt.to_bytes(), response=False)
+        # write-WITH-response for BLE flow control. response=False drops packets
+        # under backpressure on the B1: ~half lost -> page clips mid-way (~120px),
+        # all lost -> nothing feeds. With-response waits for each ACK, no drops.
+        await self._client.write_gatt_char(WRITE_UUID, pkt.to_bytes(), response=True)
 
     async def _transceive(self, reqcode: int, data: bytes, resp_offset: int = 1,
                           timeout: float = 3.0) -> NiimbotPacket | None:
