@@ -146,6 +146,22 @@ class NiimbotPrinter:
             out.update(closing=d[9], power=d[10], paper=d[11], rfid=d[12])
         return out
 
+    async def get_rfid(self) -> dict | None:
+        """Label-roll chip: uuid | len+barcode | len+serial | total(2) | used(2) | type(1).
+        None when no roll / no chip (the printer answers a single 0x00 byte)."""
+        pkt = await self._transceive(RequestCode.GET_RFID, b"\x01")
+        if not pkt or len(pkt.data) < 2 or pkt.data[0] == 0:
+            return None
+        d, i = pkt.data, 8
+        try:
+            n = d[i]; barcode = d[i + 1:i + 1 + n].decode("ascii", "replace"); i += 1 + n
+            n = d[i]; serial = d[i + 1:i + 1 + n].decode("ascii", "replace"); i += 1 + n
+            total, used, kind = struct.unpack(">HHB", d[i:i + 5])
+        except (IndexError, struct.error):
+            return None
+        return {"uuid": d[:8].hex(), "barcode": barcode, "serial": serial,
+                "total": total, "used": used, "label_type": kind}
+
     async def status_summary(self):
         return {
             "device_type": await self.get_info(InfoCode.DEVICETYPE),
@@ -154,6 +170,7 @@ class NiimbotPrinter:
             "hard_version": await self.get_info(InfoCode.HARDVERSION),
             "serial": await self.get_info(InfoCode.DEVICESERIAL),
             "heartbeat": await self.heartbeat(),
+            "rfid": await self.get_rfid(),
         }
 
     # ---- print flow -------------------------------------------------------

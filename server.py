@@ -19,6 +19,9 @@ Tools
   niimbot_print_text      -> render + print text
   niimbot_print_qr        -> render + print QR
   niimbot_print_image     -> render + print an image file
+
+Run: `python server.py` (stdio) or `python server.py --http [--port 8001]`
+(streamable HTTP at http://127.0.0.1:8001/mcp, for Open WebUI).
 """
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ import time
 
 from mcp.server.mcpserver import MCPServer
 
+from niimbot import catalogue
 from niimbot import config as cfgmod
 from niimbot import render
 from niimbot.client import NiimbotPrinter, find_printer
@@ -79,6 +83,8 @@ Geometry:
 
 Current stored config:
   printer:      {cfg.name or '(unset)'}  addr={cfg.address or '(unset)'}
+  roll:         {cfg.roll_name or '(unknown)'}  auto_paper={cfg.auto_paper}
+                (size comes from the roll's RFID chip on every print/status)
   label:        {cfg.label_width_mm} x {cfg.label_height_mm} mm
                 -> {cfg.width_px} x {cfg.height_px} px
   orientation:  {cfg.orientation}
@@ -107,14 +113,19 @@ def niimbot_set_paper(
     address: str | None = None,
     name: str | None = None,
     head_px: int | None = None,
+    auto_paper: bool | None = None,
 ) -> dict:
     """Persist paper/printer settings for future sessions. Only pass what changes.
-    orientation is "horizontal" or "vertical"; density 1-5."""
+    orientation is "horizontal" or "vertical"; density 1-5.
+    Label size is normally taken from the loaded roll (auto_paper). Passing a
+    size turns that off; auto_paper=True turns it back on."""
     cfg = cfgmod.load()
+    if auto_paper is None and (label_width_mm is not None or label_height_mm is not None):
+        auto_paper = False
     for k, v in dict(
         label_width_mm=label_width_mm, label_height_mm=label_height_mm,
         orientation=orientation, density=density, label_type=label_type,
-        address=address, name=name, head_px=head_px,
+        address=address, name=name, head_px=head_px, auto_paper=auto_paper,
     ).items():
         if v is not None:
             setattr(cfg, k, v)
@@ -145,10 +156,16 @@ async def niimbot_scan(timeout: float = 8.0) -> list[dict]:
 
 @mcp.tool()
 async def niimbot_status(address: str | None = None) -> dict:
-    """Connect and read live battery / paper / firmware / serial."""
+    """Connect and read live battery / paper / firmware / serial, and the loaded
+    label roll (its size is looked up and stored in the config)."""
     addr = _resolve_addr(address)
-    async with NiimbotPrinter(addr) as p:
-        return await p.status_summary()
+    async with _PRINT_LOCK:
+        async with NiimbotPrinter(addr) as p:
+            out = await p.status_summary()
+            cfg = await _sync_roll(p)
+    out["label"] = {"name": cfg.roll_name or None, "width_mm": cfg.label_width_mm,
+                    "height_mm": cfg.label_height_mm, "auto_paper": cfg.auto_paper}
+    return out
 
 
 # ---- fit check (no printing) -----------------------------------------------
@@ -205,30 +222,47 @@ def niimbot_preview_image(image_path: str, orientation: str | None = None,
 
 
 # ---- printing --------------------------------------------------------------
-async def _do_print(img, address, copies):
-    cfg = cfgmod.load()
+# One BLE link at a time: two concurrent tool calls must not interleave packets.
+_PRINT_LOCK = asyncio.Lock()
+
+
+async def _sync_roll(p: NiimbotPrinter) -> cfgmod.PaperConfig:
+    """Read the loaded roll's chip and take the label size from the catalogue."""
+    rfid = await p.get_rfid()
+    label = await asyncio.to_thread(catalogue.lookup, rfid["barcode"]) if rfid else None
+    return cfgmod.apply_roll(rfid, label)
+
+
+async def _print_flow(kind, fit_kwargs, render_fn, address, copies, force):
+    """Connect -> sync roll size -> fit check -> render -> print, on one BLE link,
+    so the bitmap always matches the roll that is actually loaded."""
     addr = _resolve_addr(address)
-    async with NiimbotPrinter(addr) as p:
-        await p.print_image(img, density=cfg.density, quantity=copies,
-                            label_type=cfg.label_type)
-    return {"printed": True, "copies": copies, "size_px": img.size}
+    async with _PRINT_LOCK:
+        async with NiimbotPrinter(addr) as p:
+            cfg = await _sync_roll(p)
+            fit = render.check_fit(kind, cfg, **fit_kwargs)
+            if not fit["fits"] and not force:
+                return {"printed": False, "refused_fit": fit,
+                        "hint": "Fix the warnings or re-call with force=True to print anyway."}
+            img = render_fn(cfg)
+            await p.print_image(img, density=cfg.density, quantity=copies,
+                                label_type=cfg.label_type)
+    return {"printed": True, "copies": copies, "size_px": img.size,
+            "label": f"{cfg.label_width_mm:g}x{cfg.label_height_mm:g} mm"
+                     + (f" ({cfg.roll_name})" if cfg.roll_name else ""),
+            "fit": fit}
 
 
 @mcp.tool()
 async def niimbot_print_text(text: str, orientation: str | None = None,
                              font_size: int | None = None, copies: int = 1,
                              force: bool = False, address: str | None = None) -> dict:
-    """Render text and print it. Refuses illegible content unless force=True."""
-    cfg = cfgmod.load()
-    fit = render.check_fit("text", cfg, text=text, orientation=orientation,
-                           font_size=font_size)
-    if not fit["fits"] and not force:
-        return {"printed": False, "refused_fit": fit,
-                "hint": "Fix the warnings or re-call with force=True to print anyway."}
-    img = render.render_text(text, cfg, orientation, font_size)
-    out = await _do_print(img, address, copies)
-    out["fit"] = fit
-    return out
+    """Render text and print it. Long text is word-wrapped and auto-sized; use
+    '\\n' for explicit lines. Refuses illegible content unless force=True."""
+    return await _print_flow(
+        "text", dict(text=text, orientation=orientation, font_size=font_size),
+        lambda cfg: render.render_text(text, cfg, orientation, font_size),
+        address, copies, force)
 
 
 @mcp.tool()
@@ -236,15 +270,10 @@ async def niimbot_print_qr(data: str, orientation: str | None = None,
                            caption: str | None = None, copies: int = 1,
                            force: bool = False, address: str | None = None) -> dict:
     """Render a QR code and print it. Refuses unscannable content unless force=True."""
-    cfg = cfgmod.load()
-    fit = render.check_fit("qr", cfg, data=data, caption=caption, orientation=orientation)
-    if not fit["fits"] and not force:
-        return {"printed": False, "refused_fit": fit,
-                "hint": "Fix the warnings or re-call with force=True to print anyway."}
-    img = render.render_qr(data, cfg, orientation, caption=caption)
-    out = await _do_print(img, address, copies)
-    out["fit"] = fit
-    return out
+    return await _print_flow(
+        "qr", dict(data=data, caption=caption, orientation=orientation),
+        lambda cfg: render.render_qr(data, cfg, orientation, caption=caption),
+        address, copies, force)
 
 
 @mcp.tool()
@@ -254,17 +283,23 @@ async def niimbot_print_image(image_path: str, orientation: str | None = None,
                               force: bool = False, address: str | None = None) -> dict:
     """Render an image file and print it. Refuses too-small output unless force=True.
     mode: "threshold" (logos/line art) or "dither" (photos)."""
-    cfg = cfgmod.load()
-    fitres = render.check_fit("image", cfg, image_path=image_path, orientation=orientation)
-    if not fitres["fits"] and not force:
-        return {"printed": False, "refused_fit": fitres,
-                "hint": "Fix the warnings or re-call with force=True to print anyway."}
-    img = render.render_image(image_path, cfg, orientation, fit=fit,
-                              mode=mode, threshold=threshold)
-    out = await _do_print(img, address, copies)
-    out["fit"] = fitres
-    return out
+    return await _print_flow(
+        "image", dict(image_path=image_path, orientation=orientation),
+        lambda cfg: render.render_image(image_path, cfg, orientation, fit=fit,
+                                        mode=mode, threshold=threshold),
+        address, copies, force)
 
 
 if __name__ == "__main__":
-    mcp.run()
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Niimbot MCP server")
+    ap.add_argument("--http", action="store_true",
+                    help="serve streamable HTTP at http://HOST:PORT/mcp instead of stdio")
+    ap.add_argument("--host", default=os.environ.get("NIIMBOT_HOST", "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("NIIMBOT_PORT", "8001")))
+    args = ap.parse_args()
+    if args.http:
+        mcp.run("streamable-http", host=args.host, port=args.port)
+    else:
+        mcp.run()

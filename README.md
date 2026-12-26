@@ -61,6 +61,32 @@ python3 -m venv .venv
 macOS: grant your terminal Bluetooth permission (System Settings → Privacy &
 Security → Bluetooth) on first run.
 
+Windows: works with the built-in Bluetooth LE stack (bleak/WinRT), no pairing
+needed. Text is rendered with Windows fonts (Arial Bold), Cyrillic included.
+
+## Run
+
+```bash
+python server.py                 # stdio (Claude Code, Kiro, ...)
+python server.py --http          # streamable HTTP at http://127.0.0.1:8001/mcp (Open WebUI)
+python server.py --http --port 8002 --host 0.0.0.0
+```
+
+`NIIMBOT_HOST` / `NIIMBOT_PORT` set the defaults. Behind an HTTP proxy, keep
+`NO_PROXY=127.0.0.1,localhost` so clients reach the server directly.
+
+## Label size from the roll
+
+On every print and `niimbot_status` the server reads the roll's RFID chip. The
+chip holds only a product barcode, so the size comes from NIIMBOT's cloud
+catalogue (endpoint found by [hass-niimbot](https://github.com/eigger/hass-niimbot)):
+`10262260` → `T50*30-220White` → 50 x 30 mm. Only the barcode is sent; results
+are cached in `~/.config/niimbot-mcp/labels.json`. `NIIMBOT_LABEL_LOOKUP=false`
+turns the lookup off. Setting a size with `niimbot_set_paper` turns `auto_paper`
+off; `niimbot_set_paper(auto_paper=True)` turns it back on.
+
+Text is word-wrapped and auto-sized to the label; `\n` forces a line break.
+
 ## MCP tools
 
 | Tool | Purpose |

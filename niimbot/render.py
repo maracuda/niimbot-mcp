@@ -26,9 +26,16 @@ from PIL import Image, ImageDraw, ImageFont
 from .config import PaperConfig
 
 _FONT_CANDIDATES = [
+    # Windows (Cyrillic included)
+    "C:/Windows/Fonts/arialbd.ttf",
+    "C:/Windows/Fonts/segoeuib.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+    # macOS
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
     "/System/Library/Fonts/SFNS.ttf",
+    # Linux
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 ]
 
 
@@ -39,6 +46,37 @@ def _load_font(size: int) -> ImageFont.FreeTypeFont:
         except OSError:
             continue
     return ImageFont.load_default(size)
+
+
+def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_w: int) -> str:
+    """Greedy word wrap of every paragraph to max_w px. Explicit '\\n' is kept;
+    a single word wider than max_w stays on its own line (the fit loop shrinks it)."""
+    out: list[str] = []
+    for para in text.split("\n"):
+        line = ""
+        for word in para.split():
+            cand = f"{line} {word}" if line else word
+            if line and draw.textlength(cand, font=font) > max_w:
+                out.append(line)
+                line = word
+            else:
+                line = cand
+        out.append(line)
+    return "\n".join(out)
+
+
+def _fit_text(draw: ImageDraw.ImageDraw, text: str, uw: int, uh: int,
+              font_size: int | None = None, align: str = "center"):
+    """Largest font (step 2px, down to 8px) at which the word-wrapped text fits
+    uw x uh. Returns (font, wrapped_text, size, fits)."""
+    size = font_size or max(12, int(uh * 0.55))
+    while True:
+        font = _load_font(size)
+        wrapped = _wrap(draw, text, font, uw)
+        b = draw.multiline_textbbox((0, 0), wrapped, font=font, align=align)
+        if (b[2] - b[0] <= uw and b[3] - b[1] <= uh) or size <= 8:
+            return font, wrapped, size, (b[2] - b[0] <= uw and b[3] - b[1] <= uh)
+        size -= 2
 
 
 def _orient(canvas: Image.Image, orientation: str) -> Image.Image:
@@ -93,19 +131,10 @@ def check_fit(kind: str, cfg: PaperConfig, *, text: str | None = None,
         details["usable_px"] = [uw, uh]
         probe = Image.new("L", (cw, ch), 255)
         draw = ImageDraw.Draw(probe)
-        # replicate render_text's auto-fit shrink loop, but track the floor
-        size = font_size or max(12, int(uh * 0.55))
-        fitted = None
-        while size >= 8:
-            font = _load_font(size)
-            b = draw.multiline_textbbox((0, 0), text, font=font, align="center")
-            tw, th = b[2] - b[0], b[3] - b[1]
-            if tw <= uw and th <= uh:
-                fitted = size
-                break
-            size -= 2
+        _, wrapped, size, ok = _fit_text(draw, text, uw, uh, font_size)
+        fitted = size if ok else None
         details["fitted_font_px"] = fitted
-        details["lines"] = text.count("\n") + 1
+        details["lines"] = wrapped.count("\n") + 1
         if fitted is None:
             warnings.append(
                 f"Text does not fit at any size down to 8px on a {cw}x{ch}px label. "
@@ -159,16 +188,8 @@ def render_text(text: str, cfg: PaperConfig, orientation: str | None = None,
     draw = ImageDraw.Draw(canvas)
     uw, uh = _usable(cw, ch, cfg)
 
-    # auto-size the font to fill the usable (margin-inset) area if not given
-    size = font_size or max(12, int(uh * 0.55))
-    font = _load_font(size)
-    while size > 8:
-        bbox = draw.multiline_textbbox((0, 0), text, font=font, align=align)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        if tw <= uw and th <= uh:
-            break
-        size -= 2
-        font = _load_font(size)
+    # auto-size + word-wrap to fill the usable (margin-inset) area
+    font, text, _, _ = _fit_text(draw, text, uw, uh, font_size, align)
 
     bbox = draw.multiline_textbbox((0, 0), text, font=font, align=align)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]

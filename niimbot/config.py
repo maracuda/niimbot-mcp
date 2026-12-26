@@ -33,6 +33,10 @@ class PaperConfig:
     label_type: int = 1            # 1 = gap/with-gaps label
     orientation: str = "horizontal"  # "horizontal" | "vertical"
     safe_margin_mm: float = 3.0    # keep content this far from every edge
+    # Label roll, from its RFID chip + the NIIMBOT catalogue (see apply_roll)
+    auto_paper: bool = True        # take label size from the loaded roll
+    roll_barcode: str = ""
+    roll_name: str = ""
 
     # --- derived px geometry -------------------------------------------
     def mm_to_px(self, mm: float) -> int:
@@ -68,3 +72,29 @@ def save(cfg: PaperConfig) -> pathlib.Path:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(json.dumps(cfg.to_dict(), indent=2))
     return CONFIG_PATH
+
+
+def apply_roll(rfid: dict | None, label: dict | None) -> PaperConfig:
+    """Store the loaded roll (RFID read + catalogue lookup) into the config.
+
+    Label size changes only when auto_paper is on and the catalogue knew the
+    barcode; otherwise the stored size stays (a roll without a chip prints with
+    whatever niimbot_set_paper said)."""
+    cfg = load()
+    if not rfid:
+        return cfg
+    changed = rfid["barcode"] != cfg.roll_barcode
+    cfg.roll_barcode = rfid["barcode"]
+    if rfid.get("label_type"):
+        changed |= cfg.label_type != rfid["label_type"]
+        cfg.label_type = rfid["label_type"]
+    if label:
+        cfg.roll_name = label.get("name") or ""
+        if cfg.auto_paper and label.get("width_mm") and label.get("height_mm"):
+            changed |= (cfg.label_width_mm, cfg.label_height_mm) != (
+                label["width_mm"], label["height_mm"])
+            cfg.label_width_mm = label["width_mm"]
+            cfg.label_height_mm = label["height_mm"]
+    if changed:
+        save(cfg)
+    return cfg
