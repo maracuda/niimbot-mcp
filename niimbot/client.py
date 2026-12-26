@@ -232,20 +232,33 @@ class NiimbotPrinter:
         return bytes((0, (total >> 8) & 0xFF, total & 0xFF))
 
     def _encode_image(self, image: Image.Image, head_px: int):
-        """Yield one bitmap-row packet per scan line.
-        Layout: pos(2) | pixel_counts(3) | repeats(1) | row_data.
+        """Yield bitmap packets, run-length compressed like niimbluelib:
+        a run of blank rows -> one EMPTY_ROW packet  pos(2) | repeats(1);
+        a run of identical rows -> one IMAGE_ROW packet
+            pos(2) | pixel_counts(3) | repeats(1) | row_data.
+        Every packet is a BLE write-with-response, so fewer packets = faster print.
         Row bytes are MSB-first (proven correct by the hello-world print)."""
         img = ImageOps.invert(image.convert("L")).convert("1")
         w = img.width
         nbytes = math.ceil(w / 8)
+        rows = []
         for y in range(img.height):
             bits = "".join(
                 "0" if img.getpixel((x, y)) == 0 else "1" for x in range(w)
             )
-            row = int(bits, 2).to_bytes(nbytes, "big")   # MSB-first
-            counts = self._count_pixels(row, head_px)
-            header = struct.pack(">H", y) + counts + struct.pack(">B", 1)
-            yield NiimbotPacket(RequestCode.IMAGE_ROW, header + row)
+            rows.append(int(bits, 2).to_bytes(nbytes, "big"))   # MSB-first
+        y = 0
+        while y < len(rows):
+            row, run = rows[y], 1
+            while y + run < len(rows) and rows[y + run] == row and run < 255:
+                run += 1
+            if not any(row):
+                yield NiimbotPacket(RequestCode.EMPTY_ROW, struct.pack(">HB", y, run))
+            else:
+                counts = self._count_pixels(row, head_px)
+                header = struct.pack(">H", y) + counts + struct.pack(">B", run)
+                yield NiimbotPacket(RequestCode.IMAGE_ROW, header + row)
+            y += run
 
     async def print_image(self, image: Image.Image, density: int = 3,
                           quantity: int = 1, label_type: int = 1):

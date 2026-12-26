@@ -23,6 +23,7 @@ class RequestCode(enum.IntEnum):
     SET_QUANTITY = 0x15
     GET_PRINT_STATUS = 0xA3
     IMAGE_ROW = 0x85  # bitmap row payload
+    EMPTY_ROW = 0x84  # run of blank rows: pos(2) | repeats(1)
 
 
 class InfoCode(enum.IntEnum):

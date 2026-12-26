@@ -65,6 +65,11 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_w: int) -> str:
     return "\n".join(out)
 
 
+def normalize_text(text: str) -> str:
+    """LLM tool calls often send a literal backslash-n instead of a line break."""
+    return text.replace("\r\n", "\n").replace("\\n", "\n").strip()
+
+
 def _fit_text(draw: ImageDraw.ImageDraw, text: str, uw: int, uh: int,
               font_size: int | None = None, align: str = "center"):
     """Largest font (step 2px, down to 8px) at which the word-wrapped text fits
@@ -127,6 +132,7 @@ def check_fit(kind: str, cfg: PaperConfig, *, text: str | None = None,
 
     if kind == "text":
         assert text is not None
+        text = normalize_text(text)
         uw, uh = _usable(cw, ch, cfg)
         details["usable_px"] = [uw, uh]
         probe = Image.new("L", (cw, ch), 255)
@@ -183,6 +189,7 @@ def render_text(text: str, cfg: PaperConfig, orientation: str | None = None,
                 font_size: int | None = None, align: str = "center") -> Image.Image:
     orientation = orientation or cfg.orientation
     cw, ch = _canvas_dims(cfg, orientation)
+    text = normalize_text(text)
 
     canvas = Image.new("L", (cw, ch), 255)
     draw = ImageDraw.Draw(canvas)
